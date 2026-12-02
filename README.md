@@ -31,6 +31,9 @@ app/    Android アプリ
   glasses/GlassesBridge.kt   グラス入出力の抽象
   glasses/PhoneOnlyBridge.kt グラスなしで動作確認（画面プレビュー + TTS）
   glasses/RokidCxrBridge.kt  CXR-M SDK 実装（TODO 箇所を SDK に合わせて埋める）
+glasses/  Rokid Glasses 本体で動くアプリ（タッチパッドのメニュー操作 + QR で初期設定）
+  GlassesActivity.kt     機器一覧 → 操作メニュー → 結果表示
+  ScanActivity.kt        スマホに表示した QR を読んでトークンを保存
 ```
 
 ## 話しかけ方の例
@@ -56,7 +59,29 @@ APK は GitHub Actions がクラウドでビルドし、Release「latest」に�
 3. 「この提供元のアプリを許可」を求められたら、ブラウザに許可を出してインストール
 4. 更新時も同じ手順で上書きインストールできる（署名鍵を固定しているため）
 
-## 2. スマホ単体で動かす
+## 2. グラス本体に入れる（ケーブル・PC 不要）
+
+グラス版 `GlassBot-Glasses.apk` は、グラス単体で Wi-Fi 経由で SwitchBot を操作する。
+
+1. スマホのブラウザで Release ページから `GlassBot-Glasses.apk` をダウンロード（スマホにはインストールしない）
+2. Hi Rokid アプリ → ホーム → ツールボックス →「眼鏡アプリ管理」で、ダウンロードした APK をグラスにインストール
+   （メニュー名はアプリのバージョンや言語で異なることがある）
+3. グラスが Wi-Fi に繋がっていることを確認（Hi Rokid アプリのグラス設定）
+4. グラスで GlassBot Glasses を起動 → タップで QR 読み取り画面へ
+5. スマホの GlassBot で「👓 グラス用QRを表示」→ グラスで QR を見る →「✔ 設定しました」
+
+グラスでの操作:
+
+| 操作 | 動作 |
+|---|---|
+| タッチパッドを前後にスワイプ | 項目を移動 |
+| タップ | 選択 / 実行（シーンは選ぶと即実行） |
+| 長押し | 音声で操作（グラスで音声認識が使える場合のみ） |
+| 戻る | 一覧へ |
+
+画面下の `[入力: ...]` には最後に受け取った操作が出る。スワイプが効かないときは、ここに出る文字を教えてもらえれば対応できる。
+
+## 3. スマホ単体で動かす
 
 1. アプリを開き、トークン / シークレットを入力 →「デバイスを読み込む」
 2. 下の入力欄に「リビング照明つけて」と打って「送信」→ 実際に動けば SwitchBot 連携 OK
@@ -69,7 +94,7 @@ export SWITCHBOT_TOKEN=xxxxx SWITCHBOT_SECRET=yyyyy
 ./gradlew :core:run --args="say --dry-run リビングの電気つけて"
 ```
 
-## 3. グラス表示に対応させる（CXR-M SDK）
+## 4. （任意）スマホ版からグラスに表示する（CXR-M SDK）
 
 1. Rokid 開発者サイトで CXR-M SDK を入手し、`settings.gradle.kts` にリポジトリ、`app/build.gradle.kts` に依存を追加
 2. `RokidCxrBridge.kt` の `TODO(CXR-M)` を埋める（接続、カスタムビューの表示・更新、タッチパッドのイベント → `onListenRequested`）

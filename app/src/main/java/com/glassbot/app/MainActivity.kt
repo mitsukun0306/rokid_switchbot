@@ -2,6 +2,7 @@ package com.glassbot.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -9,10 +10,12 @@ import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,7 +24,11 @@ import com.glassbot.app.glasses.GlassesBridge
 import com.glassbot.app.glasses.PhoneOnlyBridge
 import com.glassbot.app.glasses.RokidCxrBridge
 import com.glassbot.core.GlassBot
+import com.glassbot.core.Pairing
 import com.glassbot.core.SwitchBotClient
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -142,6 +149,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val loadBtn = Button(this).apply { text = "デバイスを読み込む"; setOnClickListener { loadDevices() } }
+        val qrBtn = Button(this).apply { text = "👓 グラス用QRを表示"; setOnClickListener { showGlassesQr() } }
 
         hudPreview = TextView(this).apply {
             text = "（グラス表示プレビュー）"
@@ -170,8 +178,37 @@ class MainActivity : AppCompatActivity() {
 
         log = TextView(this).apply { textSize = 12f; setPadding(0, pad, 0, 0) }
 
-        listOf(tokenInput, secretInput, loadBtn, hudPreview, micBtn, testInput, testBtn, log).forEach(root::addView)
+        listOf(tokenInput, secretInput, loadBtn, qrBtn, hudPreview, micBtn, testInput, testBtn, log).forEach(root::addView)
         return ScrollView(this).apply { addView(root) }
+    }
+
+    /** グラス版アプリにトークン/シークレットを渡す QR を表示する。 */
+    private fun showGlassesQr() {
+        val token = tokenInput.text.toString().trim()
+        val secret = secretInput.text.toString().trim()
+        if (token.isEmpty() || secret.isEmpty()) {
+            toast("トークンとシークレットを入力してください"); return
+        }
+        val size = 800
+        val matrix = QRCodeWriter().encode(
+            Pairing.encode(Pairing.Credentials(token, secret)), BarcodeFormat.QR_CODE, size, size,
+            mapOf(EncodeHintType.MARGIN to 2),
+        )
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+        for (x in 0 until size) for (y in 0 until size) {
+            bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+        }
+        // QR が読み取りやすいよう画面を最大の明るさにする
+        val lp = window.attributes
+        val oldBrightness = lp.screenBrightness
+        window.attributes = lp.apply { screenBrightness = 1f }
+        AlertDialog.Builder(this)
+            .setTitle("グラスでこのQRを見てください")
+            .setMessage("トークンを含むので、他人に見せないでください")
+            .setView(ImageView(this).apply { setImageBitmap(bmp); adjustViewBounds = true })
+            .setPositiveButton("閉じる", null)
+            .setOnDismissListener { window.attributes = window.attributes.apply { screenBrightness = oldBrightness } }
+            .show()
     }
 
     private fun renderHud(lines: List<String>, success: Boolean) {

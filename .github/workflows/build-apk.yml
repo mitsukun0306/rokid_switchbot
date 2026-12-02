@@ -1,6 +1,6 @@
 name: Build APK
 
-# main への push で APK をビルドし、Release「latest」に添付する。
+# push のたびに APK をビルドし、main なら Release「latest」、それ以外は「preview」に添付する。
 # スマホのブラウザから Release ページを開けば、ケーブルなしでインストールできる。
 on:
   push:
@@ -27,17 +27,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Test core & build APK
-        run: ./gradlew :core:test :app:assembleDebug --stacktrace
+      - name: Test core & build APKs
+        run: ./gradlew :core:test :app:assembleDebug :glasses:assembleDebug --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk GlassBot.apk
+      - name: Rename APKs
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk GlassBot.apk
+          cp glasses/build/outputs/apk/debug/glasses-debug.apk GlassBot-Glasses.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBot-apk
-          path: GlassBot.apk
+          name: GlassBot-apks
+          path: "*.apk"
 
       - name: Publish to Release "latest"
         if: github.ref == 'refs/heads/main'
@@ -45,7 +47,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --cleanup-tag --yes || true
-          gh release create latest GlassBot.apk \
+          gh release create latest GlassBot.apk GlassBot-Glasses.apk \
             --title "GlassBot 最新版" \
-            --notes "コミット ${GITHUB_SHA::7} からビルド。スマホで GlassBot.apk をタップしてインストール。" \
+            --notes "コミット ${GITHUB_SHA::7} からビルド。GlassBot.apk はスマホ用、GlassBot-Glasses.apk は Hi Rokid アプリからグラスに入れる。" \
+            --target "$GITHUB_SHA"
+
+      # main 以外のブランチは「preview」（プレリリース）に置き、main に入れる前に実機で試せるようにする
+      - name: Publish to pre-release "preview"
+        if: github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete preview --cleanup-tag --yes || true
+          gh release create preview GlassBot.apk GlassBot-Glasses.apk --prerelease \
+            --title "GlassBot お試し版 (${GITHUB_REF_NAME})" \
+            --notes "ブランチ ${GITHUB_REF_NAME} / コミット ${GITHUB_SHA::7} からビルドしたお試し版。" \
             --target "$GITHUB_SHA"

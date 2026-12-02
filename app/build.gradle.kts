@@ -38,6 +38,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("com.google.zxing:core:3.5.3") // グラス連携用QRの生成
 
     // Rokid CXR-M SDK（スマホ側SDK）。バージョンとリポジトリは Rokid 開発者サイトで確認して有効化する。
     // implementation("com.rokid.cxr:client-m:<version>")

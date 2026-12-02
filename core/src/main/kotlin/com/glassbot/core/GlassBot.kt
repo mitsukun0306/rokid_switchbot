@@ -21,6 +21,9 @@ class GlassBot(
         return targets
     }
 
+    /** メニュー操作など、対象と動作が決まっている場合に直接実行する。 */
+    fun run(target: Target, action: Action): Feedback = executor.execute(ParsedCommand(target, action))
+
     fun handle(utterance: String, dryRun: Boolean = false): Feedback =
         when (val r = parser.parse(utterance)) {
             is ParseResult.Success ->

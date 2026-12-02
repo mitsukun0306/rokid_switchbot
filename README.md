@@ -1,0 +1,77 @@
+# GlassBot — Rokid AI Glasses × SwitchBot
+
+Rokid AI Glasses から声で SwitchBot 機器を操作し、結果をグラスの視界に表示するアプリ。
+
+```
+ [Rokid Glasses]  ──Bluetooth──  [Android スマホ: このアプリ]  ──HTTPS──  [SwitchBot Cloud API v1.1]  ── ハブ ── 各機器
+   表示・タップ・マイク              音声認識 / コマンド解析 / API 呼び出し
+```
+
+## 必要なもの
+
+| 種類 | 内容 |
+|---|---|
+| ハード | Rokid AI Glasses、Android スマホ（Android 9 以上）、SwitchBot ハブ（ハブミニ / ハブ2 など。BLE 機器や赤外線家電をクラウドから操作するのに必須） |
+| SwitchBot | アプリの **トークン** と **シークレット**（プロフィール → 設定 → アプリバージョンを 10 回タップ → 開発者向けオプション）。各機器で「クラウドサービス」を ON |
+| 開発環境 | Android Studio（JDK 17）、Rokid 開発者アカウント、**Rokid CXR-M SDK**（スマホ側SDK） |
+| API 制限 | SwitchBot API は 1 日 10,000 回まで |
+
+## 構成
+
+```
+core/   純 Kotlin（PC でもテスト可）
+  SwitchBotClient.kt     API v1.1 クライアント（HMAC-SHA256 署名）
+  VoiceCommandParser.kt  日本語の発話 → 対象機器 + 動作
+  CommandExecutor.kt     動作 → SwitchBot コマンド、HUD 表示用の結果文
+  GlassBot.kt            上の 3 つをまとめた入口
+  Cli.kt                 PC から試す CLI
+app/    Android アプリ
+  MainActivity.kt        設定・デバイス読み込み・音声操作
+  VoiceInput.kt          Android 音声認識（ja-JP）
+  glasses/GlassesBridge.kt   グラス入出力の抽象
+  glasses/PhoneOnlyBridge.kt グラスなしで動作確認（画面プレビュー + TTS）
+  glasses/RokidCxrBridge.kt  CXR-M SDK 実装（TODO 箇所を SDK に合わせて埋める）
+```
+
+## 話しかけ方の例
+
+| 発話 | 動作 |
+|---|---|
+| 「リビングの電気つけて」/「寝室ライト消して」 | ON / OFF |
+| 「寝室ライト 30%」/「明るさ 50」 | 明るさ（物理電球・シーリングライト） |
+| 「エアコン冷房 25 度」/「暖房つけて」 | 赤外線エアコン setAll（前回の設定を引き継ぐ） |
+| 「カーテン開けて」 | カーテン / ブラインド / ロールスクリーン |
+| 「玄関ロックして」 | 施錠（**音声での解錠は既定で無効**） |
+| 「おやすみ」 | シーン名に一致すればシーン実行 |
+| 「温湿度計の状態」 | 温度・湿度・電池などを表示 |
+
+機器名は SwitchBot アプリで付けた名前で照合する（最長一致）。「電気」のような一般名は、その種類の機器が 1 台だけなら自動で選ばれ、複数あるときは候補を表示する。
+
+## 1. PC で SwitchBot 連携を確認する
+
+```bash
+export SWITCHBOT_TOKEN=xxxxx SWITCHBOT_SECRET=yyyyy
+gradle :core:test
+gradle :core:run --args="devices"
+gradle :core:run --args="say --dry-run リビングの電気つけて"   # 送信せずに解析結果だけ表示
+gradle :core:run --args="say リビングの電気つけて"             # 実際に操作
+```
+
+## 2. スマホ単体で動かす
+
+1. Android Studio でこのフォルダを開く（`local.properties` が作られ、`app` モジュールが有効になる）
+2. 実機に Run → トークン / シークレットを入力 →「デバイスを読み込む」
+3. 「🎤 話しかける」。グラスを Bluetooth ヘッドセットとして繋いでいれば、音声はグラスで聞ける
+
+## 3. グラス表示に対応させる（CXR-M SDK）
+
+1. Rokid 開発者サイトで CXR-M SDK を入手し、`settings.gradle.kts` にリポジトリ、`app/build.gradle.kts` に依存を追加
+2. `RokidCxrBridge.kt` の `TODO(CXR-M)` を埋める（接続、カスタムビューの表示・更新、タッチパッドのイベント → `onListenRequested`）
+3. `MainActivity.USE_ROKID_SDK = true`
+
+## 今後のアイデア
+
+- 「よく使う操作」を常駐メニュー化し、タッチパッドのスワイプだけで操作
+- 玄関に近づいたら（GPS）「エアコンつけますか？」と提案
+- 温湿度計の値を、HUD の隅に定期表示
+- 曖昧な発話は Claude API で解釈（例:「ちょっと暑い」→ 冷房を 1℃ 下げる）

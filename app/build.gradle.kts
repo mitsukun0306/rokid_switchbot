@@ -15,6 +15,17 @@ android {
         versionName = "0.1.0"
     }
 
+    // どこでビルドしても同じ鍵で署名する（毎回アンインストールせずに上書き更新できるように）。
+    // デバッグ用の鍵なので公開して問題ない。ストア公開時は別の鍵を使うこと。
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

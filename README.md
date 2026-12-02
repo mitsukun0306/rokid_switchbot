@@ -47,21 +47,27 @@ app/    Android アプリ
 
 機器名は SwitchBot アプリで付けた名前で照合する（最長一致）。「電気」のような一般名は、その種類の機器が 1 台だけなら自動で選ばれ、複数あるときは候補を表示する。
 
-## 1. PC で SwitchBot 連携を確認する
+## 1. ケーブルなしでインストールする（PC 不要）
 
-```bash
-export SWITCHBOT_TOKEN=xxxxx SWITCHBOT_SECRET=yyyyy
-gradle :core:test
-gradle :core:run --args="devices"
-gradle :core:run --args="say --dry-run リビングの電気つけて"   # 送信せずに解析結果だけ表示
-gradle :core:run --args="say リビングの電気つけて"             # 実際に操作
-```
+APK は GitHub Actions がクラウドでビルドし、Release「latest」に置く。
+
+1. スマホのブラウザで `https://github.com/mitsukun0306/rokid_switchbot/releases/latest` を開く
+2. `GlassBot.apk` をタップしてダウンロード
+3. 「この提供元のアプリを許可」を求められたら、ブラウザに許可を出してインストール
+4. 更新時も同じ手順で上書きインストールできる（署名鍵を固定しているため）
 
 ## 2. スマホ単体で動かす
 
-1. Android Studio でこのフォルダを開く（`local.properties` が作られ、`app` モジュールが有効になる）
-2. 実機に Run → トークン / シークレットを入力 →「デバイスを読み込む」
-3. 「🎤 話しかける」。グラスを Bluetooth ヘッドセットとして繋いでいれば、音声はグラスで聞ける
+1. アプリを開き、トークン / シークレットを入力 →「デバイスを読み込む」
+2. 下の入力欄に「リビング照明つけて」と打って「送信」→ 実際に動けば SwitchBot 連携 OK
+3. 「🎤 話しかける」で音声操作。グラスを Bluetooth で繋いでいれば、読み上げはグラスから聞こえる
+
+## （任意）PC で試す
+
+```bash
+export SWITCHBOT_TOKEN=xxxxx SWITCHBOT_SECRET=yyyyy
+./gradlew :core:run --args="say --dry-run リビングの電気つけて"
+```
 
 ## 3. グラス表示に対応させる（CXR-M SDK）
 

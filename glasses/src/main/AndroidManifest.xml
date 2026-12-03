@@ -25,7 +25,6 @@
             android:name=".GlassesActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -34,6 +33,5 @@
         <activity
             android:name=".ScanActivity"
             android:exported="false"
-            android:screenOrientation="landscape" />
     </application>
 </manifest>

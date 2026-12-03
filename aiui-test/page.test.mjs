@@ -67,9 +67,13 @@ function installFakes() {
 const key = (page, code) => {
   let prevented = false;
   page.lastTap = 0; // テストではタップ間隔の重複防止を無効化
+  page.lastSwipeAt = 0; // テストではスワイプの待ち時間を無効化
+  page.lastSwipeEventAt = 0;
   page.onKeyUp({ code, preventDefault: () => { prevented = true; } });
   return prevented;
 };
+/** 時間が経ったことにする（スワイプの待ち時間をリセット）。 */
+const later = (page) => { page.lastSwipeAt = 0; page.lastSwipeEventAt = 0; };
 const tick = () => new Promise((r) => setImmediate(r));
 const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
 /** 条件が満たされるまで待つ（再試行の setTimeout を含む非同期処理用）。 */
@@ -201,21 +205,25 @@ test('swipe works whether it arrives as keydown, keyup, or both, and with other 
   page.onKeyDown(ev({ code: 'ArrowDown' }));
   page.onKeyUp(ev({ code: 'ArrowDown' }));
   assert.equal(selected(page), 'おやすみ');
+  later(page);
 
   // keyup だけ届く
   page.onKeyUp(ev({ code: 'ArrowDown' }));
   assert.equal(selected(page), 'リビング照明');
+  later(page);
 
   // keydown だけ届く
   page.onKeyDown(ev({ code: 'ArrowUp' }));
   assert.equal(selected(page), 'おやすみ');
-  page.lastMove = null;
+  later(page);
 
   // Android のキー番号（DPAD_DOWN=20）や左右キーでも動く
   page.onKeyUp(ev({ keyCode: 20 }));
   assert.equal(selected(page), 'リビング照明');
+  later(page);
   page.onKeyUp(ev({ code: 'ArrowRight' }));
   assert.equal(selected(page), 'エアコン');
+  later(page);
   page.onKeyUp(ev({ key: 'ArrowLeft' }));
   assert.equal(selected(page), 'リビング照明');
 
@@ -359,5 +367,41 @@ test('idle exit can be turned off', async () => {
   await settle();
   await new Promise((r) => setTimeout(r, 700));
   assert.equal(fx.exits.length, 0);
+  page.onUnload();
+});
+
+test('one swipe moves only one item, even when the glasses send a burst of signals', async () => {
+  installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await tick(); await tick();
+  const ev = (o) => ({ preventDefault() {}, ...o });
+  const start = selected(page);
+  for (let i = 0; i < 12; i++) { page.onKeyDown(ev({ code: 'ArrowDown' })); page.onKeyUp(ev({ code: 'ArrowDown' })); }
+  assert.equal(selected(page), 'おやすみ');
+  assert.notEqual(start, 'おやすみ');
+  page.onUnload();
+});
+
+test('after a move, the next swipe waits for the cooldown (1 s by default)', async () => {
+  installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await tick(); await tick();
+  const ev = (o) => ({ preventDefault() {}, ...o });
+  page.onKeyUp(ev({ code: 'ArrowDown' }));
+  assert.equal(selected(page), 'おやすみ');
+
+  // 0.5 秒後の別のスワイプ（信号の間隔は 0.3 秒以上）→ まだ待ち時間中なので動かない
+  page.lastSwipeAt = Date.now() - 500;
+  page.lastSwipeEventAt = Date.now() - 500;
+  page.onKeyUp(ev({ code: 'ArrowDown' }));
+  assert.equal(selected(page), 'おやすみ');
+
+  // 1 秒以上経てば動く
+  page.lastSwipeAt = Date.now() - 1100;
+  page.lastSwipeEventAt = Date.now() - 1100;
+  page.onKeyUp(ev({ code: 'ArrowDown' }));
+  assert.equal(selected(page), 'リビング照明');
   page.onUnload();
 });

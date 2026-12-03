@@ -23,6 +23,7 @@ const BACK_ITEM = { label: '戻る', back: true };
 const EXIT_ROW = { exit: true, label: '終了', sub: '' };
 const VISIBLE_ROWS = 5;
 const CONFIRM_MS = 2000; // 1回目のタップから、この時間内の2回目で決定
+const GESTURE_GAP_MS = 300; // この間隔より短く続く信号は同じスワイプとみなす
 const CACHE_KEY = 'glassbot_targets_v1';
 
 export default {
@@ -565,10 +566,7 @@ export default {
     const kind = keyKind(event);
     this.touch();
     this.showKey(event, 'down');
-    if (kind === 'up' || kind === 'down') {
-      this.lastMove = { kind: kind, at: Date.now() };
-      this.move(kind === 'up' ? -1 : 1);
-    }
+    if (kind === 'up' || kind === 'down') this.swipe(kind);
   },
 
   onKeyUp(event) {
@@ -577,10 +575,7 @@ export default {
     this.showKey(event, 'up');
     if (kind === 'up' || kind === 'down') {
       event.preventDefault(); // 既定のスクロールを止める（keyup でのみ有効）
-      const m = this.lastMove;
-      this.lastMove = null;
-      if (m && m.kind === kind && Date.now() - m.at < 1500) return; // keydown で処理済み
-      this.move(kind === 'up' ? -1 : 1);
+      this.swipe(kind);
       return;
     }
     if (kind === 'tap') {
@@ -605,6 +600,26 @@ export default {
       }
       if (this.back()) event.preventDefault();
     }
+  },
+
+  /**
+   * 1回のスワイプで動くのは1項目だけ。
+   * - 前の信号から GESTURE_GAP_MS 以内に届いた信号は同じスワイプの続き（keydown/keyup/連打）として無視
+   * - 動いてから swipeCooldownMs（既定 1 秒）は次の移動を受け付けない
+   */
+  swipe(kind) {
+    const now = Date.now();
+    const prevEvent = this.lastSwipeEventAt || 0;
+    this.lastSwipeEventAt = now;
+    if (now - prevEvent < GESTURE_GAP_MS) return;
+    if (now - (this.lastSwipeAt || 0) < this.swipeCooldownMs()) return;
+    this.lastSwipeAt = now;
+    this.move(kind === 'up' ? -1 : 1);
+  },
+
+  swipeCooldownMs() {
+    const v = Number(config.swipeCooldownMs);
+    return Number.isFinite(v) && v >= 0 ? v : 1000;
   },
 
   /** 受け取ったキーを画面下に表示する（スワイプが効かないときの診断用）。 */

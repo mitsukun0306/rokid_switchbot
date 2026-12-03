@@ -24,7 +24,7 @@
         <activity
             android:name=".GlassesActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -32,6 +32,6 @@
         </activity>
         <activity
             android:name=".ScanActivity"
-            android:exported="false"
+            android:exported="false" />
     </application>
 </manifest>

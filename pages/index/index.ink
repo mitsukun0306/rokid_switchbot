@@ -20,6 +20,7 @@ import {
 
 const VOICE_ROW = { voice: true, label: '音声で話す', sub: '' };
 const BACK_ITEM = { label: '戻る', back: true };
+const EXIT_ROW = { exit: true, label: '終了', sub: '' };
 const VISIBLE_ROWS = 5;
 const CONFIRM_MS = 2000; // 1回目のタップから、この時間内の2回目で決定
 const CACHE_KEY = 'glassbot_targets_v1';
@@ -34,6 +35,7 @@ export default {
     position: '',
     keyInfo: '',
     note: '',
+    countdown: '',
   },
 
   onLoad() {
@@ -49,6 +51,9 @@ export default {
     this.recognition = null;
     this.heard = '';
     this.voiceAvailable = typeof SpeechRecognition !== 'undefined';
+    this.busy = false;
+    this.exited = false;
+    this.startIdleWatch();
 
     const token = String(config.switchbotToken || '').trim();
     const secret = String(config.switchbotSecret || '').trim();
@@ -73,6 +78,7 @@ export default {
   onUnload() {
     this.clearTimer();
     this.disarm();
+    this.stopIdleWatch();
     this.abortVoice();
   },
 
@@ -89,16 +95,21 @@ export default {
       return;
     }
     this.loadingFirstTime = true;
+    this.busy = true;
     this.showMessage(['SwitchBot', '接続中…'], true, false);
     try {
       const all = await this.client.loadTargets();
       this.loadingFirstTime = false;
+      this.busy = false;
+      this.touch();
       this.applyTargets(all);
       this.writeCache(all);
       this.index = 0;
       this.showList();
     } catch (e) {
       this.loadingFirstTime = false;
+      this.busy = false;
+      this.touch();
       this.setData({
         mode: 'message',
         title: '読み込み失敗',
@@ -168,7 +179,9 @@ export default {
 
   listRows() {
     const rows = this.voiceAvailable ? [VOICE_ROW] : [];
-    return rows.concat(this.targets.map((t) => ({ label: t.name, sub: KIND_LABEL[t.kind] || '' })));
+    return rows
+      .concat(this.targets.map((t) => ({ target: t, label: t.name, sub: KIND_LABEL[t.kind] || '' })))
+      .concat([EXIT_ROW]);
   },
 
   showList() {
@@ -273,13 +286,17 @@ export default {
   select() {
     const mode = this.data.mode;
     if (mode === 'list') {
-      const offset = this.voiceAvailable ? 1 : 0;
-      if (this.voiceAvailable && this.index === 0) {
+      const row = this.listRows()[this.index];
+      if (!row) return;
+      if (row.exit) {
+        this.exitApp();
+        return;
+      }
+      if (row.voice) {
         this.startVoice();
         return;
       }
-      const t = this.targets[this.index - offset];
-      if (!t) return;
+      const t = row.target;
       if (t.kind === 'SCENE') {
         this.run(t, { type: 'run' });
         return;
@@ -345,9 +362,82 @@ export default {
   },
 
   async run(t, action) {
+    this.busy = true;
     this.showMessage([t.name, '送信中…'], true, false);
-    const fb = await this.executor.execute(t, action);
-    this.afterResult(fb);
+    try {
+      const fb = await this.executor.execute(t, action);
+      this.afterResult(fb);
+    } finally {
+      this.busy = false;
+      this.touch();
+    }
+  },
+
+  // ---------- 終了 ----------
+  // 無操作が続いたら自動で閉じる（通信中・聞き取り中は閉じない）。秒数は config.idleExitSeconds。
+
+  idleLimitMs() {
+    const sec = config.idleExitSeconds === undefined ? 10 : Number(config.idleExitSeconds);
+    return sec > 0 ? sec * 1000 : 0;
+  },
+
+  startIdleWatch() {
+    this.lastActivity = Date.now();
+    this.scheduleIdleCheck();
+  },
+
+  scheduleIdleCheck() {
+    if (!this.idleLimitMs() || this.exited) return;
+    this.idleTimer = setTimeout(() => this.checkIdle(), 500);
+  },
+
+  stopIdleWatch() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  },
+
+  /** 操作があったときに呼ぶ。無操作タイマーを最初からにする。 */
+  touch() {
+    this.lastActivity = Date.now();
+    if (this.data.countdown) this.setData({ countdown: '' });
+  },
+
+  checkIdle() {
+    this.idleTimer = null;
+    if (this.exited) return;
+    if (this.busy || this.data.mode === 'listening') this.lastActivity = Date.now();
+    const remaining = this.idleLimitMs() - (Date.now() - this.lastActivity);
+    if (remaining <= 0) {
+      this.exitApp();
+      return;
+    }
+    const text = remaining <= 3000 ? Math.ceil(remaining / 1000) + '秒後に終了（操作で継続）' : '';
+    if (text !== this.data.countdown) this.setData({ countdown: text });
+    this.scheduleIdleCheck();
+  },
+
+  exitApp() {
+    if (this.exited) return;
+    this.exited = true;
+    this.stopIdleWatch();
+    this.clearTimer();
+    this.disarm();
+    this.abortVoice();
+    try {
+      if (wx.exitMiniProgram) {
+        wx.exitMiniProgram();
+        return;
+      }
+    } catch (e) {
+      // 次の方法を試す
+    }
+    try {
+      wx.navigateBack();
+    } catch (e) {
+      // 閉じられない環境では何もしない
+    }
   },
 
   afterResult(fb) {
@@ -397,6 +487,7 @@ export default {
           const item = results[i];
           const s = item && item[0] ? String(item[0].transcript || '').trim() : '';
           if (s) this.heard = (this.heard + s).trim();
+          this.touch();
         }
         if (this.heard) this.setData({ msgs: this.msgs(['聞き取り中', '「' + this.heard + '」'], false) });
       } catch (e) {
@@ -452,11 +543,17 @@ export default {
       if (!this.voiceFailed || this.data.mode === 'listening') this.showMessage(['聞き取れませんでした'], false, true);
       return;
     }
+    this.busy = true;
     this.showMessage(['「' + text + '」', '送信中…'], true, false);
-    const fb = await handleUtterance(text, this.allTargets || this.targets, this.executor);
-    this.mode = 'list';
-    this.showMessage(fb.lines, fb.success, true);
-    this.speak(fb.speech);
+    try {
+      const fb = await handleUtterance(text, this.allTargets || this.targets, this.executor);
+      this.mode = 'list';
+      this.showMessage(fb.lines, fb.success, true);
+      this.speak(fb.speech);
+    } finally {
+      this.busy = false;
+      this.touch();
+    }
   },
 
   // ---------- 入力 ----------
@@ -466,6 +563,7 @@ export default {
 
   onKeyDown(event) {
     const kind = keyKind(event);
+    this.touch();
     this.showKey(event, 'down');
     if (kind === 'up' || kind === 'down') {
       this.lastMove = { kind: kind, at: Date.now() };
@@ -475,6 +573,7 @@ export default {
 
   onKeyUp(event) {
     const kind = keyKind(event);
+    this.touch();
     this.showKey(event, 'up');
     if (kind === 'up' || kind === 'down') {
       event.preventDefault(); // 既定のスクロールを止める（keyup でのみ有効）
@@ -557,6 +656,7 @@ function keyKind(event) {
     </view>
 
     <text class="note" ink:if="{{ note }}">{{ note }}</text>
+    <text class="countdown" ink:if="{{ countdown }}">{{ countdown }}</text>
     <text class="footer">{{ footer }}</text>
     <text class="keyinfo">{{ keyInfo }}</text>
   </view>
@@ -670,6 +770,11 @@ function keyKind(event) {
 .note {
   font-size: 13px;
   color: rgba(64, 255, 94, 0.6);
+}
+
+.countdown {
+  font-size: 16px;
+  color: #40ff5e;
 }
 
 .keyinfo {

@@ -27,6 +27,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Test AIUI (glasses) app
+        run: node --test aiui-test/core.test.mjs aiui-test/page.test.mjs
+
       - name: Test core & build APKs
         run: ./gradlew :core:test :app:assembleDebug :glasses:assembleDebug --stacktrace
 

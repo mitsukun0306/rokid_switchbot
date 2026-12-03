@@ -16,6 +16,38 @@ Rokid AI Glasses から声で SwitchBot 機器を操作し、結果をグラス�
 | 開発環境 | Android Studio（JDK 17）、Rokid 開発者アカウント、**Rokid CXR-M SDK**（スマホ側SDK） |
 | API 制限 | SwitchBot API は 1 日 10,000 回まで |
 
+## ★ Rokid AIUI 版（おすすめ: APK 転送・ケーブル不要）
+
+`aiui/` フォルダは Rokid 公式の AIUI Studio で動く GlassBot。グラスへは Rokid アプリの QR 読み取りで配信される。
+
+1. PC のブラウザで AIUI Studio を開き、Rokid アカウントでログイン
+   - 国際版: https://aiui-global.rokid.com/ ／ 中国版: https://aiui.rokid.com/
+2. 新しい智能体（エージェント）を作り、**GitHub インポート**を選ぶ
+   - リポジトリ: `https://github.com/mitsukun0306/rokid_switchbot`
+   - ブランチ: `main`（お試し中は `claude/glasses-app`）
+   - サブディレクトリ: `aiui`
+3. Studio のコード画面で `config.js` を開き、`switchbotToken` と `switchbotSecret` を入力して保存
+   （**GitHub には書かない**。Studio 上だけで編集する）
+4. 智能体の設定で「起動口令（起動フレーズ）」を決める（例:「GlassBot を開いて」）
+5. Studio でビルド → デバッグ用 QR を表示 → スマホの Rokid アプリ「デバイス」→「スキャン」で読み取る
+   →「已推送至眼镜（グラスに送信済み）」と出れば完了
+6. グラスで起動フレーズを言う（または AIUI のアプリ一覧から開く）
+
+グラスでの操作:
+
+| 操作 | 動作 |
+|---|---|
+| テンプル（つる）を前後にスワイプ | 項目を移動 |
+| タップ | 選択 / 実行（シーンは選ぶと即実行） |
+| 「音声で話す」でタップ → 話す → タップ | 音声で操作（例:「エアコン冷房25度」） |
+| 2回タップ | 戻る（一覧では AIUI を閉じる） |
+
+うまく動かないとき:
+- 「読み込み失敗」→ グラスのネット接続を確認。Rokid 開発者コンソールで、通信先ドメイン `api.switch-bot.com` の登録（报备）を求められる場合がある
+- 「初期設定」と出る → `config.js` のトークン/シークレットが空
+
+ロジックは `aiui/lib/core.js`（Kotlin 版 core の移植）。テスト: `node --test aiui-test/core.test.mjs aiui-test/page.test.mjs`
+
 ## 構成
 
 ```

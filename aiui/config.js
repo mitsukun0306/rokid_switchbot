@@ -18,4 +18,7 @@ export const config = {
 
   // 音声認識の言語
   speechLang: 'ja-JP',
+
+  // 無操作でアプリを自動終了するまでの秒数（0 で自動終了しない）
+  idleExitSeconds: 10,
 };

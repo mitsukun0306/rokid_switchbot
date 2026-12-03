@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const AIUI = join(dirname(fileURLToPath(import.meta.url)), '..', 'aiui');
 
 /** .ink の <script setup> を取り出し、wx をスタブにした一時コピーを作ってページ定義を読み込む。 */
-async function loadPage({ token = 'tok', secret = 'sec' } = {}) {
+async function loadPage({ token = 'tok', secret = 'sec', idle = 10 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'glassbot-aiui-'));
   cpSync(AIUI, dir, { recursive: true });
   const ink = readFileSync(join(dir, 'pages/index/index.ink'), 'utf8');
@@ -18,7 +18,7 @@ async function loadPage({ token = 'tok', secret = 'sec' } = {}) {
     .replace("import wx from 'wx';", 'const wx = globalThis.__wx;');
   writeFileSync(join(dir, 'pages/index/page.mjs'), js);
   writeFileSync(join(dir, 'config.js'),
-    `export const config = { switchbotToken: '${token}', switchbotSecret: '${secret}', aliases: {}, ttsEnabled: true, speechLang: 'ja-JP' };`);
+    `export const config = { switchbotToken: '${token}', switchbotSecret: '${secret}', aliases: {}, ttsEnabled: true, speechLang: 'ja-JP', idleExitSeconds: ${idle} };`);
   const mod = await import(pathToFileURL(join(dir, 'pages/index/page.mjs')).href + '?' + Math.random());
   rmSync(dir, { recursive: true, force: true });
   // AIUI のページインスタンス相当: data + setData
@@ -32,8 +32,10 @@ function installFakes() {
   const calls = [];
   const spoken = [];
   const store = {};
+  const exits = [];
   globalThis.__wx = {
     speech: { playTTS: (t) => spoken.push(t) },
+    exitMiniProgram: () => { exits.push(Date.now()); },
     getStorageSync: (k) => store[k],
     setStorageSync: (k, v) => { store[k] = JSON.parse(JSON.stringify(v)); },
   };
@@ -59,7 +61,7 @@ function installFakes() {
     abort() { this.onend && this.onend(); }
     say(text) { this.onresult({ resultIndex: 0, results: [[{ transcript: text }]] }); }
   };
-  return { calls, spoken, store, rec: () => lastRec, failNext: (n) => { failNext = n; }, offline: () => { failNext = 1e9; } };
+  return { calls, spoken, store, exits, rec: () => lastRec, failNext: (n) => { failNext = n; }, offline: () => { failNext = 1e9; } };
 }
 
 const key = (page, code) => {
@@ -90,6 +92,7 @@ test('shows setup message when token is missing', async () => {
   const page = await loadPage({ token: '', secret: '' });
   page.onLoad();
   assert.equal(page.data.mode, 'setup');
+  page.onUnload();
 });
 
 test('touchpad: browse list, open device menu, run action, go back', async () => {
@@ -98,7 +101,7 @@ test('touchpad: browse list, open device menu, run action, go back', async () =>
   page.onLoad();
   await tick(); await tick();
   assert.equal(page.data.mode, 'list');
-  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン']);
+  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン', '終了']);
   assert.ok(page.data.rows[0].label.startsWith('> ')); // 文字でも選択中が分かる
   assert.equal(selected(page), '音声で話す');
 
@@ -301,7 +304,60 @@ test('later launches show the saved list immediately even when offline', async (
   page.onLoad();
   page.client.retryDelayMs = 0;
   assert.equal(page.data.mode, 'list'); // 通信を待たずに表示
-  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン']);
+  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン', '終了']);
   await waitFor(() => /前回の一覧/.test(page.data.note));
+  page.onUnload();
+});
+
+test('the 終了 item closes the app with a double tap', async () => {
+  const fx = installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await settle();
+  key(page, 'ArrowUp'); // 先頭から上へ → 最後の「終了」
+  assert.equal(selected(page), '終了');
+  key(page, 'GlobalHook');
+  assert.equal(fx.exits.length, 0); // 1回では閉じない
+  key(page, 'GlobalHook');
+  assert.equal(fx.exits.length, 1);
+  page.onUnload();
+});
+
+test('closes automatically after the idle time, with a countdown; any key resets it', async () => {
+  const fx = installFakes();
+  const page = await loadPage({ idle: 1.5 });
+  page.onLoad();
+  await settle();
+  await waitFor(() => /秒後に終了/.test(page.data.countdown));
+  key(page, 'ArrowDown'); // 操作で継続
+  assert.equal(page.data.countdown, '');
+  assert.equal(fx.exits.length, 0);
+  await waitFor(() => fx.exits.length === 1, 3000);
+  page.onUnload();
+});
+
+test('does not close while sending a command', async () => {
+  const fx = installFakes();
+  const page = await loadPage({ idle: 0.6 });
+  page.onLoad();
+  await settle();
+  let release;
+  globalThis.fetch = () => new Promise((r) => { release = () => r({ status: 200, text: async () => '{"statusCode":100,"body":{}}' }); });
+  key(page, 'ArrowDown'); // おやすみ
+  choose(page);
+  await new Promise((r) => setTimeout(r, 1200)); // 無操作時間を超えても
+  assert.equal(fx.exits.length, 0); // 送信中は閉じない
+  release();
+  await waitFor(() => fx.exits.length === 1, 3000); // 終わってから無操作で閉じる
+  page.onUnload();
+});
+
+test('idle exit can be turned off', async () => {
+  const fx = installFakes();
+  const page = await loadPage({ idle: 0 });
+  page.onLoad();
+  await settle();
+  await new Promise((r) => setTimeout(r, 700));
+  assert.equal(fx.exits.length, 0);
   page.onUnload();
 });

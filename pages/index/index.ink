@@ -18,8 +18,11 @@ import {
   SwitchBotClient, Executor, actionsFor, sortForMenu, handleUtterance, KIND_LABEL,
 } from '../../lib/core.js';
 
-const VOICE_ROW = { voice: true, label: '音声で話す', sub: 'タップ' };
+const VOICE_ROW = { voice: true, label: '音声で話す', sub: '' };
+const BACK_ITEM = { label: '戻る', back: true };
 const VISIBLE_ROWS = 5;
+const CONFIRM_MS = 2000; // 1回目のタップから、この時間内の2回目で決定
+const CACHE_KEY = 'glassbot_targets_v1';
 
 export default {
   data: {
@@ -30,6 +33,7 @@ export default {
     footer: '',
     position: '',
     keyInfo: '',
+    note: '',
   },
 
   onLoad() {
@@ -38,6 +42,9 @@ export default {
     this.items = [];
     this.current = null;
     this.lastTap = 0;
+    this.lastTapCode = '';
+    this.armed = null;
+    this.armTimer = null;
     this.timer = null;
     this.recognition = null;
     this.heard = '';
@@ -54,37 +61,107 @@ export default {
       });
       return;
     }
-    this.client = new SwitchBotClient({ token: token, secret: secret });
+    this.client = new SwitchBotClient({
+      token: token,
+      secret: secret,
+      onRetry: (attempt, max) => this.onRetry(attempt, max),
+    });
     this.executor = new Executor(this.client, { allowVoiceUnlock: false });
     this.load();
   },
 
   onUnload() {
     this.clearTimer();
+    this.disarm();
     this.abortVoice();
   },
 
   // ---------- データ ----------
 
   async load() {
-    this.showMessage(['SwitchBot', '読み込み中…'], false, false);
+    // 前回の一覧があればすぐ表示し、裏で最新に更新する（初回の通信が遅くても待たされない）
+    const cached = this.readCache();
+    if (cached && cached.length) {
+      this.applyTargets(cached);
+      this.showList();
+      this.setData({ note: '一覧を更新中…' });
+      this.refresh();
+      return;
+    }
+    this.loadingFirstTime = true;
+    this.showMessage(['SwitchBot', '接続中…'], true, false);
     try {
-      const aliases = config.aliases || {};
       const all = await this.client.loadTargets();
-      all.forEach((t) => { t.aliases = aliases[t.name] || []; });
-      this.allTargets = all;
-      this.targets = sortForMenu(all);
+      this.loadingFirstTime = false;
+      this.applyTargets(all);
+      this.writeCache(all);
       this.index = 0;
       this.showList();
     } catch (e) {
+      this.loadingFirstTime = false;
       this.setData({
         mode: 'message',
         title: '読み込み失敗',
-        msgs: this.msgs([String((e && e.message) || 'エラー').slice(0, 24), 'ネット接続を確認', 'タップで再試行'], true),
+        msgs: this.msgs([String((e && e.message) || 'エラー').slice(0, 24), 'スマホとの接続を確認', 'タップで再試行'], true),
         footer: '',
       });
       this.retry = true;
     }
+  },
+
+  /** 裏で一覧を最新にする。失敗しても表示中の一覧はそのまま使える。 */
+  async refresh() {
+    try {
+      const all = await this.client.loadTargets();
+      const selectedId = this.selectedTargetId();
+      this.applyTargets(all);
+      this.writeCache(all);
+      if (selectedId) {
+        const i = this.targets.findIndex((t) => t.id === selectedId);
+        if (i >= 0 && this.mode === 'list') this.index = i + (this.voiceAvailable ? 1 : 0);
+      }
+      this.setData({ note: '' });
+      if (this.data.mode === 'list') this.render();
+    } catch (e) {
+      this.setData({ note: '最新の一覧を取得できませんでした（前回の一覧を表示中）' });
+    }
+  },
+
+  applyTargets(all) {
+    const aliases = config.aliases || {};
+    all.forEach((t) => { t.aliases = aliases[t.name] || []; });
+    this.allTargets = all;
+    this.targets = sortForMenu(all);
+  },
+
+  selectedTargetId() {
+    if (this.mode !== 'list') return null;
+    const t = this.targets[this.index - (this.voiceAvailable ? 1 : 0)];
+    return t ? t.id : null;
+  },
+
+  readCache() {
+    try {
+      const v = wx.getStorageSync(CACHE_KEY);
+      return Array.isArray(v) ? v : null;
+    } catch (e) {
+      return null;
+    }
+  },
+
+  writeCache(all) {
+    try {
+      wx.setStorageSync(CACHE_KEY, all.map((t) => ({ id: t.id, name: t.name, kind: t.kind, source: t.source, rawType: t.rawType })));
+    } catch (e) {
+      // 保存できなくても動作には影響しない
+    }
+  },
+
+  /** 通信の再試行中であることを表示する。 */
+  onRetry(attempt, max) {
+    if (this.data.mode !== 'message') return;
+    const first = this.data.msgs && this.data.msgs[0] ? this.data.msgs[0].text : 'SwitchBot';
+    this.setData({ msgs: this.msgs([first, '再接続中… (' + attempt + '/' + max + ')'], true) });
   },
 
   // ---------- 画面 ----------
@@ -104,6 +181,7 @@ export default {
     const all = this.mode === 'actions'
       ? this.items.map((i) => ({ label: i.label, sub: '' }))
       : this.listRows();
+    const armed = this.isArmed();
     if (this.index >= all.length) this.index = Math.max(0, all.length - 1);
     const start = Math.min(Math.max(0, this.index - 2), Math.max(0, all.length - VISIBLE_ROWS));
     const rows = all.slice(start, start + VISIBLE_ROWS).map((r, i) => {
@@ -113,7 +191,7 @@ export default {
         key: String(start + i) + (on ? '-on' : ''),
         // 枠線が反映されない環境でも分かるよう、文字でも選択中を示す
         label: (on ? '> ' : '   ') + r.label,
-        sub: r.sub,
+        sub: on && armed ? 'もう一度タップ' : r.sub,
         rowCls: on ? 'row row-on' : 'row',
         labelCls: on ? 'label label-on' : 'label',
       };
@@ -123,7 +201,7 @@ export default {
       title: this.mode === 'actions' ? this.current.name : 'SwitchBot',
       rows: rows,
       position: all.length ? (this.index + 1) + '/' + all.length : '',
-      footer: this.mode === 'actions' ? 'スワイプ: 選ぶ  タップ: 実行  2回タップ: 戻る' : 'スワイプ: 選ぶ  タップ: 決定',
+      footer: armed ? 'もう一度タップで決定' : 'スワイプ: 選ぶ  2回タップ: 決定',
     });
     if (!all.length) {
       this.setData({ rows: [{ key: '0', label: '操作できる機器がありません', sub: '', rowCls: 'row', labelCls: 'label' }] });
@@ -161,6 +239,7 @@ export default {
     if (this.data.mode !== 'list' && this.data.mode !== 'actions') return;
     const n = this.mode === 'actions' ? this.items.length : this.listRows().length;
     if (!n) return;
+    this.disarm();
     this.index = (this.index + delta + n) % n;
     this.render();
   },
@@ -180,6 +259,19 @@ export default {
       }
       return;
     }
+    if (mode !== 'list' && mode !== 'actions') return;
+    // 誤操作防止: 1回目のタップは「選択の予約」だけ。2回目のタップで決定する。
+    if (!this.isArmed()) {
+      this.arm();
+      return;
+    }
+    this.disarm();
+    this.select();
+  },
+
+  /** 現在の項目を決定する。 */
+  select() {
+    const mode = this.data.mode;
     if (mode === 'list') {
       const offset = this.voiceAvailable ? 1 : 0;
       if (this.voiceAvailable && this.index === 0) {
@@ -193,7 +285,7 @@ export default {
         return;
       }
       this.current = t;
-      this.items = actionsFor(t);
+      this.items = actionsFor(t).concat([BACK_ITEM]);
       this.listIndex = this.index;
       this.index = 0;
       this.mode = 'actions';
@@ -202,8 +294,38 @@ export default {
     }
     if (mode === 'actions') {
       const item = this.items[this.index];
-      if (item) this.run(this.current, item.action);
+      if (!item) return;
+      if (item.back) {
+        this.index = this.listIndex || 0;
+        this.showList();
+        return;
+      }
+      this.run(this.current, item.action);
     }
+  },
+
+  arm() {
+    this.disarm();
+    this.armed = { mode: this.data.mode, index: this.index, at: Date.now() };
+    this.armTimer = setTimeout(() => {
+      this.armTimer = null;
+      this.armed = null;
+      if (this.data.mode === 'list' || this.data.mode === 'actions') this.render();
+    }, CONFIRM_MS);
+    this.render();
+  },
+
+  disarm() {
+    if (this.armTimer) {
+      clearTimeout(this.armTimer);
+      this.armTimer = null;
+    }
+    this.armed = null;
+  },
+
+  isArmed() {
+    const a = this.armed;
+    return !!a && a.mode === this.data.mode && a.index === this.index && Date.now() - a.at <= CONFIRM_MS;
   },
 
   /** 戻る。処理したら true。 */
@@ -364,14 +486,24 @@ export default {
     }
     if (kind === 'tap') {
       if (event.code !== 'GlobalHook') event.preventDefault();
-      // 1回のタップで GlobalHook と Enter の両方が届いても二重に動かないようにする
+      // 1回のタップで GlobalHook と Enter の両方が届いても二重に数えない
+      // （同じ種類のキーが続けて届いたときは、素早い2回タップとして数える）
       const now = Date.now();
-      if (now - this.lastTap < 400) return;
+      const code = String(event.code || event.key || event.keyCode);
+      if (code !== this.lastTapCode && now - this.lastTap < 250) return;
       this.lastTap = now;
+      this.lastTapCode = code;
       this.tap();
       return;
     }
     if (kind === 'back') {
+      // 素早い2回タップを、グラスが「戻る」として送ってくる場合は決定として扱う
+      if (this.isArmed() && Date.now() - this.lastTap < 800) {
+        event.preventDefault();
+        this.disarm();
+        this.select();
+        return;
+      }
       if (this.back()) event.preventDefault();
     }
   },
@@ -424,6 +556,7 @@ function keyKind(event) {
       <text ink:for="{{ msgs }}" ink:key="key" class="{{ item.cls }}">{{ item.text }}</text>
     </view>
 
+    <text class="note" ink:if="{{ note }}">{{ note }}</text>
     <text class="footer">{{ footer }}</text>
     <text class="keyinfo">{{ keyInfo }}</text>
   </view>
@@ -531,6 +664,11 @@ function keyKind(event) {
 .footer {
   margin-top: 6px;
   font-size: 14px;
+  color: rgba(64, 255, 94, 0.6);
+}
+
+.note {
+  font-size: 13px;
   color: rgba(64, 255, 94, 0.6);
 }
 

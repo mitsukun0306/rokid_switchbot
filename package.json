@@ -1,0 +1,8 @@
+{
+  "name": "glassbot-aiui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test ../aiui-test/core.test.mjs"
+  }
+}

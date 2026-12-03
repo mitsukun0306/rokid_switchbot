@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="70%">
+      <stop offset="0" stop-color="#0d1a10"/>
+      <stop offset="1" stop-color="#020403"/>
+    </radialGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g filter="url(#glow)" fill="none" stroke="#40ff5e" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 家 -->
+    <path d="M168 498 L512 206 L856 498" stroke-width="56"/>
+    <path d="M252 452 L252 832 L772 832 L772 452" stroke-width="56"/>
+    <!-- メガネ: 左レンズは消灯、右レンズは点灯（スイッチ ON） -->
+    <rect x="318" y="580" width="158" height="124" rx="48" stroke-width="36"/>
+    <rect x="548" y="580" width="158" height="124" rx="48" stroke-width="36" fill="#40ff5e"/>
+    <path d="M476 626 Q512 596 548 626" stroke-width="30"/>
+  </g>
+</svg>

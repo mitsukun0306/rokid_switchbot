@@ -29,6 +29,7 @@ export default {
     msgs: [{ key: '0', text: '読み込み中…', cls: 'msg-main' }],
     footer: '',
     position: '',
+    keyInfo: '',
   },
 
   onLoad() {
@@ -105,13 +106,18 @@ export default {
       : this.listRows();
     if (this.index >= all.length) this.index = Math.max(0, all.length - 1);
     const start = Math.min(Math.max(0, this.index - 2), Math.max(0, all.length - VISIBLE_ROWS));
-    const rows = all.slice(start, start + VISIBLE_ROWS).map((r, i) => ({
-      key: String(start + i),
-      label: r.label,
-      sub: r.sub,
-      rowCls: start + i === this.index ? 'row row-on' : 'row',
-      labelCls: start + i === this.index ? 'label label-on' : 'label',
-    }));
+    const rows = all.slice(start, start + VISIBLE_ROWS).map((r, i) => {
+      const on = start + i === this.index;
+      return {
+        // 選択状態をキーにも含め、表示の差分更新で枠の切り替えが漏れないようにする
+        key: String(start + i) + (on ? '-on' : ''),
+        // 枠線が反映されない環境でも分かるよう、文字でも選択中を示す
+        label: (on ? '> ' : '   ') + r.label,
+        sub: r.sub,
+        rowCls: on ? 'row row-on' : 'row',
+        labelCls: on ? 'label label-on' : 'label',
+      };
+    });
     this.setData({
       mode: this.mode,
       title: this.mode === 'actions' ? this.current.name : 'SwitchBot',
@@ -332,17 +338,32 @@ export default {
   },
 
   // ---------- 入力 ----------
-  // 前後スワイプ = ArrowUp / ArrowDown、タップ = GlobalHook（環境により Enter）、2回タップ = Backspace
+  // 前後スワイプ = ArrowUp / ArrowDown（端末により Left/Right や Android のキー番号で届く）、
+  // タップ = GlobalHook（環境により Enter）、2回タップ = Backspace。
+  // スワイプは keydown / keyup のどちらか先に届いた方で1回だけ動かす。
+
+  onKeyDown(event) {
+    const kind = keyKind(event);
+    this.showKey(event, 'down');
+    if (kind === 'up' || kind === 'down') {
+      this.lastMove = { kind: kind, at: Date.now() };
+      this.move(kind === 'up' ? -1 : 1);
+    }
+  },
 
   onKeyUp(event) {
-    const code = event.code;
-    if (code === 'ArrowUp' || code === 'ArrowDown') {
-      event.preventDefault();
-      this.move(code === 'ArrowUp' ? -1 : 1);
+    const kind = keyKind(event);
+    this.showKey(event, 'up');
+    if (kind === 'up' || kind === 'down') {
+      event.preventDefault(); // 既定のスクロールを止める（keyup でのみ有効）
+      const m = this.lastMove;
+      this.lastMove = null;
+      if (m && m.kind === kind && Date.now() - m.at < 1500) return; // keydown で処理済み
+      this.move(kind === 'up' ? -1 : 1);
       return;
     }
-    if (code === 'GlobalHook' || code === 'Enter') {
-      if (code === 'Enter') event.preventDefault();
+    if (kind === 'tap') {
+      if (event.code !== 'GlobalHook') event.preventDefault();
       // 1回のタップで GlobalHook と Enter の両方が届いても二重に動かないようにする
       const now = Date.now();
       if (now - this.lastTap < 400) return;
@@ -350,11 +371,39 @@ export default {
       this.tap();
       return;
     }
-    if (code === 'Backspace') {
+    if (kind === 'back') {
       if (this.back()) event.preventDefault();
     }
   },
+
+  /** 受け取ったキーを画面下に表示する（スワイプが効かないときの診断用）。 */
+  showKey(event, phase) {
+    const parts = [event.code, event.key, event.keyCode].filter((v) => v !== undefined && v !== null && v !== '');
+    this.setData({ keyInfo: '入力: ' + phase + ' ' + parts.join(' / ') });
+  },
 };
+
+const UP_NAMES = ['ArrowUp', 'ArrowLeft', 'Up', 'Left', 'PageUp', 'DpadUp', 'DPAD_UP', 'DPAD_LEFT'];
+const DOWN_NAMES = ['ArrowDown', 'ArrowRight', 'Down', 'Right', 'PageDown', 'Tab', 'DpadDown', 'DPAD_DOWN', 'DPAD_RIGHT'];
+const TAP_NAMES = ['GlobalHook', 'Enter', 'NumpadEnter', 'DpadCenter', 'DPAD_CENTER', 'Select'];
+const BACK_NAMES = ['Backspace', 'Escape', 'GoBack', 'BrowserBack', 'Back'];
+// Web の keyCode と Android の KeyEvent 番号の両方
+const UP_CODES = [37, 38, 19, 21, 92];
+const DOWN_CODES = [39, 40, 20, 22, 93, 61];
+const TAP_CODES = [13, 23, 66];
+const BACK_CODES = [8, 27, 4, 67];
+
+/** キーイベントを 'up' | 'down' | 'tap' | 'back' | null に分類する。 */
+function keyKind(event) {
+  const names = [event.code, event.key].filter((v) => typeof v === 'string');
+  const kc = Number(event.keyCode);
+  const match = (list, codes) => names.some((n) => list.indexOf(n) >= 0) || codes.indexOf(kc) >= 0;
+  if (match(UP_NAMES, UP_CODES)) return 'up';
+  if (match(DOWN_NAMES, DOWN_CODES)) return 'down';
+  if (match(TAP_NAMES, TAP_CODES)) return 'tap';
+  if (match(BACK_NAMES, BACK_CODES)) return 'back';
+  return null;
+}
 </script>
 
 <page>
@@ -376,6 +425,7 @@ export default {
     </view>
 
     <text class="footer">{{ footer }}</text>
+    <text class="keyinfo">{{ keyInfo }}</text>
   </view>
 </page>
 
@@ -479,8 +529,13 @@ export default {
 }
 
 .footer {
-  margin-top: 8px;
+  margin-top: 6px;
   font-size: 14px;
   color: rgba(64, 255, 94, 0.6);
+}
+
+.keyinfo {
+  font-size: 12px;
+  color: rgba(64, 255, 94, 0.4);
 }
 </style>

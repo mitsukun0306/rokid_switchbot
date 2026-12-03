@@ -21,4 +21,7 @@ export const config = {
 
   // 無操作でアプリを自動終了するまでの秒数（0 で自動終了しない）
   idleExitSeconds: 10,
+
+  // スワイプで1項目動いたあと、次の移動を受け付けるまでの時間（ミリ秒）
+  swipeCooldownMs: 1000,
 };

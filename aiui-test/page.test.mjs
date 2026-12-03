@@ -31,8 +31,15 @@ async function loadPage({ token = 'tok', secret = 'sec' } = {}) {
 function installFakes() {
   const calls = [];
   const spoken = [];
-  globalThis.__wx = { speech: { playTTS: (t) => spoken.push(t) } };
+  const store = {};
+  globalThis.__wx = {
+    speech: { playTTS: (t) => spoken.push(t) },
+    getStorageSync: (k) => store[k],
+    setStorageSync: (k, v) => { store[k] = JSON.parse(JSON.stringify(v)); },
+  };
+  let failNext = 0;
   globalThis.fetch = async (url, init) => {
+    if (failNext > 0) { failNext--; throw new Error('timeout'); }
     const path = url.split('v1.1')[1];
     calls.push(`${init.method} ${path} ${init.body || ''}`);
     const bodies = {
@@ -52,7 +59,7 @@ function installFakes() {
     abort() { this.onend && this.onend(); }
     say(text) { this.onresult({ resultIndex: 0, results: [[{ transcript: text }]] }); }
   };
-  return { calls, spoken, rec: () => lastRec };
+  return { calls, spoken, store, rec: () => lastRec, failNext: (n) => { failNext = n; }, offline: () => { failNext = 1e9; } };
 }
 
 const key = (page, code) => {
@@ -62,6 +69,18 @@ const key = (page, code) => {
   return prevented;
 };
 const tick = () => new Promise((r) => setImmediate(r));
+const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+/** 条件が満たされるまで待つ（再試行の setTimeout を含む非同期処理用）。 */
+const waitFor = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.fail('waitFor timed out');
+};
+/** 2回タップ（決定） */
+const choose = (page) => { key(page, 'GlobalHook'); key(page, 'GlobalHook'); };
 const strip = (label) => label.replace(/^(> |   )/, '');
 const selected = (page) => strip(page.data.rows.find((r) => r.rowCls.includes('row-on'))?.label || '');
 const texts = (page) => page.data.msgs.map((m) => m.text);
@@ -87,13 +106,16 @@ test('touchpad: browse list, open device menu, run action, go back', async () =>
   key(page, 'ArrowDown');
   assert.equal(selected(page), 'リビング照明');
 
-  key(page, 'GlobalHook'); // 機器を選ぶ → 操作メニュー
+  key(page, 'GlobalHook'); // 1回目は予約だけ
+  assert.equal(page.data.mode, 'list');
+  assert.equal(page.data.footer, 'もう一度タップで決定');
+  key(page, 'GlobalHook'); // 2回目で決定 → 操作メニュー
   assert.equal(page.data.mode, 'actions');
   assert.equal(page.data.title, 'リビング照明');
   assert.equal(selected(page), 'ON');
 
   key(page, 'ArrowDown');
-  key(page, 'GlobalHook'); // OFF を実行
+  choose(page); // OFF を実行
   await tick(); await tick();
   assert.equal(page.data.mode, 'message');
   assert.deepEqual(texts(page), ['リビング照明', 'OFF']);
@@ -111,7 +133,7 @@ test('scene runs immediately; Backspace on list falls through to host', async ()
   page.onLoad();
   await tick(); await tick();
   key(page, 'ArrowDown'); // おやすみ
-  key(page, 'GlobalHook');
+  choose(page);
   await tick(); await tick();
   assert.deepEqual(texts(page), ['おやすみ', '実行しました']);
   assert.ok(fx.calls.includes('POST /scenes/S1/execute '));
@@ -125,7 +147,7 @@ test('voice: tap to start, speak, tap to send', async () => {
   const page = await loadPage();
   page.onLoad();
   await tick(); await tick();
-  key(page, 'GlobalHook'); // 「音声で話す」
+  choose(page); // 「音声で話す」
   assert.equal(page.data.mode, 'listening');
   fx.rec().say('エアコン冷房25度');
   assert.ok(texts(page).includes('「エアコン冷房25度」'));
@@ -142,7 +164,7 @@ test('voice: double tap cancels without sending', async () => {
   page.onLoad();
   await tick(); await tick();
   const before = fx.calls.length;
-  key(page, 'GlobalHook');
+  choose(page);
   fx.rec().say('リビング照明つけて');
   assert.equal(key(page, 'Backspace'), true);
   await tick();
@@ -159,9 +181,9 @@ test('a single tap delivered as both GlobalHook and Enter acts once', async () =
   key(page, 'ArrowDown'); key(page, 'ArrowDown'); // リビング照明
   page.lastTap = 0;
   page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
-  page.onKeyUp({ code: 'Enter', preventDefault() {} }); // 直後の Enter は無視される
-  assert.equal(page.data.mode, 'actions');
-  assert.equal(selected(page), 'ON'); // 二重タップで ON が実行されていない
+  page.onKeyUp({ code: 'Enter', preventDefault() {} }); // 直後の Enter は同じタップとして無視される
+  assert.equal(page.data.mode, 'list'); // 予約だけで、まだ決定していない
+  assert.equal(page.data.footer, 'もう一度タップで決定');
   page.onUnload();
 });
 
@@ -196,5 +218,90 @@ test('swipe works whether it arrives as keydown, keyup, or both, and with other 
 
   // 受け取ったキーが画面下に出る
   assert.match(page.data.keyInfo, /ArrowLeft/);
+  page.onUnload();
+});
+
+test('double tap: single tap never acts; pending tap expires and is cleared by a swipe', async () => {
+  const fx = installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await settle();
+  key(page, 'ArrowDown'); // おやすみ（シーン）
+  key(page, 'GlobalHook');
+  await settle();
+  assert.equal(fx.calls.filter((c) => c.includes('/scenes/S1/execute')).length, 0); // 1回では実行しない
+
+  page.armed.at -= 3000; // 2秒経過
+  key(page, 'GlobalHook'); // 期限切れなので、これは新しい1回目
+  await settle();
+  assert.equal(fx.calls.filter((c) => c.includes('/scenes/S1/execute')).length, 0);
+
+  key(page, 'ArrowDown'); // スワイプで予約は解除
+  key(page, 'ArrowUp');
+  key(page, 'GlobalHook');
+  await settle();
+  assert.equal(fx.calls.filter((c) => c.includes('/scenes/S1/execute')).length, 0);
+  key(page, 'GlobalHook'); // 2回目で実行
+  await settle();
+  assert.equal(fx.calls.filter((c) => c.includes('/scenes/S1/execute')).length, 1);
+  page.onUnload();
+});
+
+test('a quick double tap that the glasses report as Backspace confirms instead of exiting', async () => {
+  installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await settle();
+  key(page, 'ArrowDown'); key(page, 'ArrowDown'); // リビング照明
+  page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
+  let prevented = false;
+  page.onKeyUp({ code: 'Backspace', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(page.data.mode, 'actions');
+  page.onUnload();
+});
+
+test('device menu has a 戻る item', async () => {
+  installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await settle();
+  key(page, 'ArrowDown'); key(page, 'ArrowDown'); // リビング照明
+  choose(page);
+  assert.equal(page.data.mode, 'actions');
+  key(page, 'ArrowUp'); // 先頭から上へ → 最後の「戻る」
+  assert.equal(selected(page), '戻る');
+  choose(page);
+  assert.equal(page.data.mode, 'list');
+  assert.equal(selected(page), 'リビング照明');
+  page.onUnload();
+});
+
+test('first launch: a timed-out first request is retried automatically', async () => {
+  const fx = installFakes();
+  fx.failNext(2); // 最初の2回は通信失敗（初回の接続準備を想定）
+  const page = await loadPage();
+  page.onLoad();
+  page.client.retryDelayMs = 0;
+  await waitFor(() => page.data.mode === 'list');
+  assert.ok(page.data.rows.length > 1);
+  page.onUnload();
+});
+
+test('later launches show the saved list immediately even when offline', async () => {
+  const fx = installFakes();
+  let page = await loadPage();
+  page.onLoad();
+  await settle();
+  page.onUnload();
+  assert.ok(Array.isArray(fx.store.glassbot_targets_v1)); // 一覧が保存された
+
+  fx.offline();
+  page = await loadPage();
+  page.onLoad();
+  page.client.retryDelayMs = 0;
+  assert.equal(page.data.mode, 'list'); // 通信を待たずに表示
+  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン']);
+  await waitFor(() => /前回の一覧/.test(page.data.note));
   page.onUnload();
 });

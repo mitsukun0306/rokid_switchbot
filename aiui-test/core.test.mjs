@@ -101,3 +101,26 @@ test('loadTargets maps devices, remotes and scenes', async () => {
     ['寝室ライト', 'LIGHT', 'PHYSICAL'], ['エアコン', 'AIR_CONDITIONER', 'INFRARED'], ['おやすみ', 'SCENE', 'SCENE'],
   ]);
 });
+
+test('network errors and timeouts are retried; API errors are not', async () => {
+  let n = 0;
+  const retries = [];
+  const flaky = async () => {
+    n++;
+    if (n < 3) throw new Error('socket closed');
+    return { status: 200, text: async () => '{"statusCode":100,"body":{"deviceList":[]}}' };
+  };
+  const c = new SwitchBotClient({ token: 't', secret: 's', fetch: flaky, retryDelayMs: 0, onRetry: (a, m) => retries.push(`${a}/${m}`) });
+  await c.getDevices();
+  assert.equal(n, 3);
+  assert.deepEqual(retries, ['1/3', '2/3']);
+
+  let m = 0;
+  const apiErr = async () => { m++; return { status: 200, text: async () => '{"statusCode":161,"message":"offline"}' }; };
+  await assert.rejects(new SwitchBotClient({ token: 't', secret: 's', fetch: apiErr, retryDelayMs: 0 }).getDevices(), /オフライン/);
+  assert.equal(m, 1);
+
+  const hang = () => new Promise(() => {});
+  const slow = new SwitchBotClient({ token: 't', secret: 's', fetch: hang, retryDelayMs: 0, retries: 1, timeoutMs: 20 });
+  await assert.rejects(slow.getDevices(), /タイムアウト/);
+});

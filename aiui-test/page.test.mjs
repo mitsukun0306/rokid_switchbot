@@ -62,7 +62,8 @@ const key = (page, code) => {
   return prevented;
 };
 const tick = () => new Promise((r) => setImmediate(r));
-const selected = (page) => page.data.rows.find((r) => r.rowCls.includes('row-on'))?.label;
+const strip = (label) => label.replace(/^(> |   )/, '');
+const selected = (page) => strip(page.data.rows.find((r) => r.rowCls.includes('row-on'))?.label || '');
 const texts = (page) => page.data.msgs.map((m) => m.text);
 
 test('shows setup message when token is missing', async () => {
@@ -78,7 +79,8 @@ test('touchpad: browse list, open device menu, run action, go back', async () =>
   page.onLoad();
   await tick(); await tick();
   assert.equal(page.data.mode, 'list');
-  assert.deepEqual(page.data.rows.map((r) => r.label), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン']);
+  assert.deepEqual(page.data.rows.map((r) => strip(r.label)), ['音声で話す', 'おやすみ', 'リビング照明', 'エアコン']);
+  assert.ok(page.data.rows[0].label.startsWith('> ')); // 文字でも選択中が分かる
   assert.equal(selected(page), '音声で話す');
 
   assert.equal(key(page, 'ArrowDown'), true);
@@ -160,5 +162,39 @@ test('a single tap delivered as both GlobalHook and Enter acts once', async () =
   page.onKeyUp({ code: 'Enter', preventDefault() {} }); // 直後の Enter は無視される
   assert.equal(page.data.mode, 'actions');
   assert.equal(selected(page), 'ON'); // 二重タップで ON が実行されていない
+  page.onUnload();
+});
+
+test('swipe works whether it arrives as keydown, keyup, or both, and with other key codes', async () => {
+  installFakes();
+  const page = await loadPage();
+  page.onLoad();
+  await tick(); await tick();
+  const ev = (o) => ({ preventDefault() {}, ...o });
+
+  // keydown と keyup の両方が届いても1回だけ動く
+  page.onKeyDown(ev({ code: 'ArrowDown' }));
+  page.onKeyUp(ev({ code: 'ArrowDown' }));
+  assert.equal(selected(page), 'おやすみ');
+
+  // keyup だけ届く
+  page.onKeyUp(ev({ code: 'ArrowDown' }));
+  assert.equal(selected(page), 'リビング照明');
+
+  // keydown だけ届く
+  page.onKeyDown(ev({ code: 'ArrowUp' }));
+  assert.equal(selected(page), 'おやすみ');
+  page.lastMove = null;
+
+  // Android のキー番号（DPAD_DOWN=20）や左右キーでも動く
+  page.onKeyUp(ev({ keyCode: 20 }));
+  assert.equal(selected(page), 'リビング照明');
+  page.onKeyUp(ev({ code: 'ArrowRight' }));
+  assert.equal(selected(page), 'エアコン');
+  page.onKeyUp(ev({ key: 'ArrowLeft' }));
+  assert.equal(selected(page), 'リビング照明');
+
+  // 受け取ったキーが画面下に出る
+  assert.match(page.data.keyInfo, /ArrowLeft/);
   page.onUnload();
 });
